@@ -352,48 +352,61 @@ def refresh():
 
 root = tk.Tk()
 root.title("Gnirehtet - Internet sharing for Android")
-root.geometry("760x900")
-root.minsize(640, 700)
+root.geometry("900x820")
+root.minsize(780, 640)
 root.resizable(True, True)
 root.protocol("WM_DELETE_WINDOW", on_close)
 
-tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold"), height=1).pack(pady=(10, 2))
-status = tk.Label(root, text="Checking...", font=("Segoe UI", 12, "bold"), fg="gray",
-                  height=1, width=60)
-status.pack(pady=(2, 6))
+tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold"), height=1).pack(pady=(8, 2))
+
+# Top: left column (status and details), right column (devices and buttons)
+top = tk.Frame(root)
+top.pack(fill="x", padx=16)
+left = tk.Frame(top)
+left.pack(side="left", fill="both", expand=True, anchor="n")
+right = tk.Frame(top)
+right.pack(side="right", fill="both", expand=True, anchor="n")
+
+status = tk.Label(left, text="Checking...", font=("Segoe UI", 12, "bold"), fg="gray",
+                  height=1, width=44, anchor="w")
+status.pack(anchor="w", pady=(2, 6))
 
 detail_phone = tk.StringVar(value="")
 detail_helper = tk.StringVar(value="")
-tk.Label(root, textvariable=detail_phone, font=("Segoe UI", 10), justify="left",
-         anchor="w", height=3, width=76).pack(padx=20)
-tk.Label(root, textvariable=detail_helper, font=("Segoe UI", 10), justify="left",
-         anchor="w", height=4, width=76).pack(padx=20, pady=(6, 0))
+tk.Label(left, textvariable=detail_phone, font=("Segoe UI", 10), justify="left",
+         anchor="w", height=3, width=44).pack(anchor="w")
+tk.Label(left, textvariable=detail_helper, font=("Segoe UI", 10), justify="left",
+         anchor="w", height=4, width=44).pack(anchor="w", pady=(6, 0))
 
-tk.Label(root, text="All devices adb can see:", font=("Segoe UI", 9, "bold"),
-         anchor="w", height=1, width=76).pack(padx=20, pady=(10, 0))
-devices_box = scrolledtext.ScrolledText(root, height=4, width=76, font=("Consolas", 9), state="disabled")
-devices_box.pack(padx=20)
+tk.Label(right, text="All devices adb can see (serial, state, model):",
+         font=("Segoe UI", 9, "bold"), anchor="w", height=1, width=44).pack(anchor="w", pady=(2, 0))
+devices_box = scrolledtext.ScrolledText(right, height=5, width=44, font=("Consolas", 9), state="disabled")
+devices_box.pack(anchor="w")
 
-buttons = tk.Frame(root, height=90, width=600)
-buttons.pack(pady=10)
-buttons.pack_propagate(False)
-install_btn = tk.Button(buttons, text="1. Install helper", width=16, command=on_install, state="disabled")
-uninstall_btn = tk.Button(buttons, text="Uninstall helper", width=16, command=on_uninstall, state="disabled")
-start_btn = tk.Button(buttons, text="2. Start", width=12, command=on_start, state="disabled")
-stop_btn = tk.Button(buttons, text="Stop", width=12, command=on_stop)
-refresh_btn = tk.Button(buttons, text="Refresh details", width=16, command=on_refresh)
+buttons = tk.Frame(right)
+buttons.pack(anchor="w", pady=(8, 0))
+install_btn = tk.Button(buttons, text="1. Install helper", width=18, command=on_install, state="disabled")
+uninstall_btn = tk.Button(buttons, text="Uninstall helper", width=18, command=on_uninstall, state="disabled")
+start_btn = tk.Button(buttons, text="2. Start", width=18, command=on_start, state="disabled")
+stop_btn = tk.Button(buttons, text="Stop", width=18, command=on_stop)
+refresh_btn = tk.Button(buttons, text="Refresh details", width=18, command=on_refresh)
 install_btn.grid(row=0, column=0, padx=3, pady=3)
 uninstall_btn.grid(row=0, column=1, padx=3, pady=3)
-start_btn.grid(row=0, column=2, padx=3, pady=3)
-stop_btn.grid(row=1, column=0, padx=3, pady=3)
-refresh_btn.grid(row=1, column=1, padx=3, pady=3)
+start_btn.grid(row=1, column=0, padx=3, pady=3)
+stop_btn.grid(row=1, column=1, padx=3, pady=3)
+refresh_btn.grid(row=2, column=0, padx=3, pady=3)
 
-tk.Label(root, text="Connections through the phone (TCP and UDP):", font=("Segoe UI", 9, "bold"),
-         anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
-conn_frame = tk.Frame(root)
-conn_frame.pack(padx=20, fill="both", expand=True)
+# Bottom: connections table and raw log in a pane with a draggable divider
+paned = tk.PanedWindow(root, orient="vertical", sashrelief="raised", sashwidth=6)
+paned.pack(fill="both", expand=True, padx=16, pady=(10, 12))
+
+conn_pane = tk.Frame(paned)
+tk.Label(conn_pane, text="Connections through the phone (TCP and UDP):", font=("Segoe UI", 9, "bold"),
+         anchor="w", height=1).pack(fill="x")
+conn_frame = tk.Frame(conn_pane)
+conn_frame.pack(fill="both", expand=True)
 conn_tree = ttk.Treeview(conn_frame, columns=("no", "time", "proto", "src", "dst", "event"),
-                         show="headings", height=8)
+                         show="headings", height=6)
 for col, width, title in [("no", 50, "#"), ("time", 110, "Time"), ("proto", 70, "Protocol"),
                           ("src", 190, "From phone"), ("dst", 230, "To internet"),
                           ("event", 70, "State")]:
@@ -403,14 +416,18 @@ conn_scroll = ttk.Scrollbar(conn_frame, orient="vertical", command=conn_tree.yvi
 conn_tree.configure(yscrollcommand=conn_scroll.set)
 conn_tree.pack(side="left", fill="both", expand=True)
 conn_scroll.pack(side="right", fill="y")
-tk.Label(root, text="Not shown by the relay: ping (ICMP), HTTP methods and URLs, and the contents "
-                    "of HTTPS traffic.", font=("Segoe UI", 8), fg="gray", anchor="w",
-         justify="left", wraplength=700).pack(padx=20, fill="x")
+tk.Label(conn_pane, text="Not shown by the relay: ping (ICMP), HTTP methods and URLs, and the contents "
+                         "of HTTPS traffic.", font=("Segoe UI", 8), fg="gray", anchor="w",
+         justify="left", wraplength=700).pack(fill="x")
 
-tk.Label(root, text="Raw relay log (last 200 lines, newest at bottom):", font=("Segoe UI", 9, "bold"),
-         anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
-log_box = scrolledtext.ScrolledText(root, height=4, width=76, font=("Consolas", 9), state="disabled")
-log_box.pack(padx=20, pady=(2, 14), fill="x")
+log_pane = tk.Frame(paned)
+tk.Label(log_pane, text="Raw relay log (last 200 lines, newest at bottom):",
+         font=("Segoe UI", 9, "bold"), anchor="w", height=1).pack(fill="x")
+log_box = scrolledtext.ScrolledText(log_pane, height=4, width=76, font=("Consolas", 9), state="disabled")
+log_box.pack(fill="both", expand=True)
+
+paned.add(conn_pane, minsize=120, stretch="always")
+paned.add(log_pane, minsize=70, stretch="always")
 
 log("Connect your phone and follow the steps shown above.")
 pump_messages()
