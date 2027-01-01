@@ -99,8 +99,15 @@ def fetch_info(serial):
     fetching.add(serial)
     threading.Thread(target=worker, daemon=True).start()
 
+def apk_size_text():
+    try:
+        size = os.path.getsize(APK)
+    except OSError:
+        return "size unknown"
+    return f"{size / (1024 * 1024):.2f} MB ({size:,} bytes)"
+
 def install_helper(serial):
-    log("Installing the helper app. If the phone asks, tap Install.")
+    log(f"Installing the helper app ({apk_size_text()}). If the phone asks, tap Install.")
     r = run([ADB, "-s", serial, "install", "-r", APK], timeout=240)
     output = (r.stdout + r.stderr).strip()
     device_cache.pop(serial, None)
@@ -180,10 +187,15 @@ def on_install():
         if not messagebox.askyesno(
                 "Replace old helper",
                 f"An older helper ({helper['versionName']}, code {helper['versionCode']}) is on this phone.\n\n"
-                f"Remove it and install version {EXPECTED_VERSION_NAME}?"):
+                f"Remove it and install version {EXPECTED_VERSION_NAME} ({apk_size_text()})?"):
             return
         background(lambda: uninstall_helper(serial) or install_helper(serial))
     else:
+        if not messagebox.askyesno(
+                "Install helper app",
+                f"Install the Gnirehtet helper app ({apk_size_text()}) on this phone?\n\n"
+                "It will appear in the app drawer as 'Gnirehtet'."):
+            return
         background(install_helper, serial)
 
 def on_uninstall():
@@ -216,9 +228,14 @@ def on_close():
         stop_relay(current["serial"])
     root.destroy()
 
+MAX_LOG_LINES = 200
+
 def append_log(text):
     log_box.config(state="normal")
     log_box.insert("end", text + "\n")
+    total = int(log_box.index("end-1c").split(".")[0])
+    if total > MAX_LOG_LINES:
+        log_box.delete("1.0", f"{total - MAX_LOG_LINES + 1}.0")
     log_box.see("end")
     log_box.config(state="disabled")
 
@@ -305,24 +322,26 @@ root.geometry("640x760")
 root.resizable(False, False)
 root.protocol("WM_DELETE_WINDOW", on_close)
 
-tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold")).pack(pady=(10, 2))
-status = tk.Label(root, text="Checking...", font=("Segoe UI", 12, "bold"), fg="gray")
+tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold"), height=1).pack(pady=(10, 2))
+status = tk.Label(root, text="Checking...", font=("Segoe UI", 12, "bold"), fg="gray",
+                  height=1, width=60)
 status.pack(pady=(2, 6))
 
 detail_phone = tk.StringVar(value="")
 detail_helper = tk.StringVar(value="")
 tk.Label(root, textvariable=detail_phone, font=("Segoe UI", 10), justify="left",
-         anchor="w", wraplength=600).pack(padx=20, fill="x")
+         anchor="w", height=3, width=76).pack(padx=20)
 tk.Label(root, textvariable=detail_helper, font=("Segoe UI", 10), justify="left",
-         anchor="w", wraplength=600).pack(padx=20, pady=(6, 0), fill="x")
+         anchor="w", height=4, width=76).pack(padx=20, pady=(6, 0))
 
 tk.Label(root, text="All devices adb can see:", font=("Segoe UI", 9, "bold"),
-         anchor="w").pack(padx=20, pady=(10, 0), fill="x")
-devices_box = scrolledtext.ScrolledText(root, height=4, font=("Consolas", 9), state="disabled")
-devices_box.pack(padx=20, fill="x")
+         anchor="w", height=1, width=76).pack(padx=20, pady=(10, 0))
+devices_box = scrolledtext.ScrolledText(root, height=4, width=76, font=("Consolas", 9), state="disabled")
+devices_box.pack(padx=20)
 
-buttons = tk.Frame(root)
+buttons = tk.Frame(root, height=90, width=600)
 buttons.pack(pady=10)
+buttons.pack_propagate(False)
 install_btn = tk.Button(buttons, text="1. Install helper", width=16, command=on_install, state="disabled")
 uninstall_btn = tk.Button(buttons, text="Uninstall helper", width=16, command=on_uninstall, state="disabled")
 start_btn = tk.Button(buttons, text="2. Start", width=12, command=on_start, state="disabled")
@@ -334,7 +353,7 @@ start_btn.grid(row=0, column=2, padx=3, pady=3)
 stop_btn.grid(row=1, column=0, padx=3, pady=3)
 refresh_btn.grid(row=1, column=1, padx=3, pady=3)
 
-log_box = scrolledtext.ScrolledText(root, height=14, font=("Consolas", 9), state="disabled")
+log_box = scrolledtext.ScrolledText(root, height=14, width=76, font=("Consolas", 9), state="disabled")
 log_box.pack(padx=20, pady=(6, 14), fill="both", expand=True)
 
 log("Connect your phone and follow the steps shown above.")
