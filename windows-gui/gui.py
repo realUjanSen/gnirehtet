@@ -218,8 +218,19 @@ def on_uninstall():
 
 def on_start():
     serial = current["serial"]
-    if serial and not relay_running():
-        background(lambda: install_helper(serial) and start_relay(serial))
+    if not serial or relay_running():
+        return
+
+    def job():
+        # Reinstalling the app clears its VPN permission, so only install when needed.
+        helper = helper_info(serial)
+        if helper is None or helper["versionCode"] != EXPECTED_VERSION_CODE:
+            if not install_helper(serial):
+                return
+        device_cache.pop(serial, None)
+        start_relay(serial)
+
+    background(job)
 
 def on_stop():
     background(stop_relay, current["serial"])
@@ -237,6 +248,7 @@ MAX_LOG_LINES = 200
 MAX_CONN_ROWS = 200
 CONN_RE = re.compile(r"^\S+ (\S+) INFO (Tcp|Udp)Connection: (\S+) -> (\S+) (Open|Close)$")
 conn_queue = queue.Queue()
+conn_seq = [0]
 
 def append_log(text):
     log_box.config(state="normal")
@@ -271,7 +283,8 @@ def pump_connections():
         except queue.Empty:
             break
         children = conn_tree.get_children()
-        conn_tree.insert("", "end", values=row)
+        conn_seq[0] += 1
+        conn_tree.insert("", "end", values=(conn_seq[0],) + row)
         if len(children) + 1 > MAX_CONN_ROWS:
             conn_tree.delete(children[0])
         conn_tree.yview_moveto(1.0)
@@ -379,11 +392,11 @@ tk.Label(root, text="Connections through the phone (TCP and UDP):", font=("Segoe
          anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
 conn_frame = tk.Frame(root)
 conn_frame.pack(padx=20, fill="both", expand=True)
-conn_tree = ttk.Treeview(conn_frame, columns=("time", "proto", "src", "dst", "event"),
+conn_tree = ttk.Treeview(conn_frame, columns=("no", "time", "proto", "src", "dst", "event"),
                          show="headings", height=8)
-for col, width, title in [("time", 110, "Time"), ("proto", 70, "Protocol"),
-                          ("src", 200, "From phone"), ("dst", 240, "To internet"),
-                          ("event", 80, "State")]:
+for col, width, title in [("no", 50, "#"), ("time", 110, "Time"), ("proto", 70, "Protocol"),
+                          ("src", 190, "From phone"), ("dst", 230, "To internet"),
+                          ("event", 70, "State")]:
     conn_tree.heading(col, text=title, anchor="w")
     conn_tree.column(col, width=width, anchor="w", stretch=True)
 conn_scroll = ttk.Scrollbar(conn_frame, orient="vertical", command=conn_tree.yview)
@@ -394,10 +407,10 @@ tk.Label(root, text="Not shown by the relay: ping (ICMP), HTTP methods and URLs,
                     "of HTTPS traffic.", font=("Segoe UI", 8), fg="gray", anchor="w",
          justify="left", wraplength=700).pack(padx=20, fill="x")
 
-tk.Label(root, text="Raw relay log (last 200 lines):", font=("Segoe UI", 9, "bold"),
+tk.Label(root, text="Raw relay log (last 200 lines, newest at bottom):", font=("Segoe UI", 9, "bold"),
          anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
-log_box = scrolledtext.ScrolledText(root, height=10, width=76, font=("Consolas", 9), state="disabled")
-log_box.pack(padx=20, pady=(2, 14), fill="both", expand=True)
+log_box = scrolledtext.ScrolledText(root, height=4, width=76, font=("Consolas", 9), state="disabled")
+log_box.pack(padx=20, pady=(2, 14), fill="x")
 
 log("Connect your phone and follow the steps shown above.")
 pump_messages()

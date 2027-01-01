@@ -4,6 +4,15 @@ android {
     compileSdkVersion rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
 
+    signingConfigs {
+        debug {
+            storeFile file("gnirehtet.keystore")
+            storePassword "gnirehtet"
+            keyAlias "gnirehtet"
+            keyPassword "gnirehtet"
+        }
+    }
+
     defaultConfig {
         archivesBaseName = "gnirehtet" // change apk name
         applicationId "com.genymobile.gnirehtet"
