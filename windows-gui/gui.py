@@ -5,7 +5,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, scrolledtext
+from tkinter import messagebox, scrolledtext, ttk
 
 APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
            else os.path.dirname(os.path.abspath(__file__)))
@@ -141,9 +141,14 @@ def start_relay(serial):
     log("Starting. On the phone, tap OK when asked to set up a VPN connection.")
 
 def pump_output(proc):
-    for line in proc.stdout:
-        if line.strip():
-            log(line.strip())
+    for raw in proc.stdout:
+        line = raw.strip()
+        if not line:
+            continue
+        log(line)
+        m = CONN_RE.match(line)
+        if m:
+            conn_queue.put((m.group(1), m.group(2).upper(), m.group(3), m.group(4), m.group(5)))
 
 def stop_relay(serial):
     global relay
@@ -229,6 +234,9 @@ def on_close():
     root.destroy()
 
 MAX_LOG_LINES = 200
+MAX_CONN_ROWS = 200
+CONN_RE = re.compile(r"^\S+ (\S+) INFO (Tcp|Udp)Connection: (\S+) -> (\S+) (Open|Close)$")
+conn_queue = queue.Queue()
 
 def append_log(text):
     log_box.config(state="normal")
@@ -255,6 +263,19 @@ STATUS = {
     "none": ("No phone detected", "red"),
     "no_adb": ("adb.exe is missing. Reinstall Gnirehtet.", "red"),
 }
+
+def pump_connections():
+    while True:
+        try:
+            row = conn_queue.get_nowait()
+        except queue.Empty:
+            break
+        children = conn_tree.get_children()
+        conn_tree.insert("", "end", values=row)
+        if len(children) + 1 > MAX_CONN_ROWS:
+            conn_tree.delete(children[0])
+        conn_tree.yview_moveto(1.0)
+    root.after(150, pump_connections)
 
 def refresh():
     global relay
@@ -318,8 +339,9 @@ def refresh():
 
 root = tk.Tk()
 root.title("Gnirehtet - Internet sharing for Android")
-root.geometry("640x760")
-root.resizable(False, False)
+root.geometry("760x900")
+root.minsize(640, 700)
+root.resizable(True, True)
 root.protocol("WM_DELETE_WINDOW", on_close)
 
 tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold"), height=1).pack(pady=(10, 2))
@@ -353,10 +375,32 @@ start_btn.grid(row=0, column=2, padx=3, pady=3)
 stop_btn.grid(row=1, column=0, padx=3, pady=3)
 refresh_btn.grid(row=1, column=1, padx=3, pady=3)
 
-log_box = scrolledtext.ScrolledText(root, height=14, width=76, font=("Consolas", 9), state="disabled")
-log_box.pack(padx=20, pady=(6, 14), fill="both", expand=True)
+tk.Label(root, text="Connections through the phone (TCP and UDP):", font=("Segoe UI", 9, "bold"),
+         anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
+conn_frame = tk.Frame(root)
+conn_frame.pack(padx=20, fill="both", expand=True)
+conn_tree = ttk.Treeview(conn_frame, columns=("time", "proto", "src", "dst", "event"),
+                         show="headings", height=8)
+for col, width, title in [("time", 110, "Time"), ("proto", 70, "Protocol"),
+                          ("src", 200, "From phone"), ("dst", 240, "To internet"),
+                          ("event", 80, "State")]:
+    conn_tree.heading(col, text=title, anchor="w")
+    conn_tree.column(col, width=width, anchor="w", stretch=True)
+conn_scroll = ttk.Scrollbar(conn_frame, orient="vertical", command=conn_tree.yview)
+conn_tree.configure(yscrollcommand=conn_scroll.set)
+conn_tree.pack(side="left", fill="both", expand=True)
+conn_scroll.pack(side="right", fill="y")
+tk.Label(root, text="Not shown by the relay: ping (ICMP), HTTP methods and URLs, and the contents "
+                    "of HTTPS traffic.", font=("Segoe UI", 8), fg="gray", anchor="w",
+         justify="left", wraplength=700).pack(padx=20, fill="x")
+
+tk.Label(root, text="Raw relay log (last 200 lines):", font=("Segoe UI", 9, "bold"),
+         anchor="w", height=1).pack(padx=20, pady=(8, 0), fill="x")
+log_box = scrolledtext.ScrolledText(root, height=10, width=76, font=("Consolas", 9), state="disabled")
+log_box.pack(padx=20, pady=(2, 14), fill="both", expand=True)
 
 log("Connect your phone and follow the steps shown above.")
 pump_messages()
+pump_connections()
 refresh()
 root.mainloop()
