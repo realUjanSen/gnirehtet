@@ -1,10 +1,11 @@
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import scrolledtext
+from tkinter import messagebox, scrolledtext
 
 APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
            else os.path.dirname(os.path.abspath(__file__)))
@@ -14,30 +15,16 @@ APK = os.path.join(APP_DIR, "gnirehtet.apk")
 ENV = dict(os.environ, ADB=ADB, GNIREHTET_APK=APK)
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
+PACKAGE = "com.genymobile.gnirehtet"
+EXPECTED_VERSION_NAME = "2.5.1"
+EXPECTED_VERSION_CODE = 9   # must match REQUIRED_APK_VERSION_CODE in relay-rust/src/main.rs
+
 messages = queue.Queue()
 relay = None
 busy = False
-current = {"state": None, "serial": None}
-
-GUIDE = {
-    "no_adb": "adb.exe is missing from the install folder. Reinstall Gnirehtet.",
-    "none": ("No phone detected.\n"
-             "1. Connect the phone with a USB cable that carries data (not a charge-only cable).\n"
-             "2. On the phone, open Settings > About phone and tap 'Build number' 7 times.\n"
-             "3. Go to Settings > System > Developer options and turn on 'USB debugging'.\n"
-             "   (On some phones Developer options is under Settings > Additional settings.)\n"
-             "4. If the phone asks what the USB connection is for, choose 'File transfer'."),
-    "unauthorized": ("The phone has not accepted this computer yet.\n"
-                     "Look at the phone screen for 'Allow USB debugging?' with a key fingerprint.\n"
-                     "Tick 'Always allow from this computer' and tap Allow.\n"
-                     "No popup? Unplug and replug the cable and keep the phone unlocked.\n"
-                     "Still nothing? In Developer options tap 'Revoke USB debugging authorizations', then replug."),
-    "offline": ("The phone is connected but not responding.\n"
-                "Unplug and replug the cable, keep the phone unlocked, and tap Allow if the popup appears.\n"
-                "If that fails, turn 'USB debugging' off and on in Developer options."),
-    "multiple": "More than one Android device is connected. Unplug the others and keep only this phone.",
-    "ready": "Phone connected and authorized.\nClick '1. Install helper app', then '2. Start'.",
-}
+device_cache = {}      # serial -> {"props": {...}, "helper": {...} or None}
+fetching = set()
+current = {"kind": "none", "serial": None}
 
 def run(args, timeout=120):
     return subprocess.run(args, env=ENV, capture_output=True, text=True,
@@ -47,41 +34,96 @@ def run(args, timeout=120):
 def log(text):
     messages.put(text)
 
-def read_devices():
+def parse_devices():
+    """Return a list of dicts for every line `adb devices -l` reports, or None if adb is missing."""
     try:
-        out = run([ADB, "devices"], timeout=10).stdout
+        out = run([ADB, "devices", "-l"], timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        return "no_adb", None
+        return None
     devices = []
     for line in out.splitlines()[1:]:
         parts = line.split()
-        if len(parts) >= 2:
-            devices.append((parts[0], parts[1]))
-    ready = [s for s, st in devices if st == "device"]
+        if len(parts) < 2:
+            continue
+        d = {"serial": parts[0], "state": parts[1], "model": "", "product": ""}
+        for p in parts[2:]:
+            if ":" in p:
+                key, value = p.split(":", 1)
+                if key in d:
+                    d[key] = value.replace("_", " ")
+        devices.append(d)
+    return devices
+
+def scan():
+    devices = parse_devices()
+    if devices is None:
+        return "no_adb", None, []
+    ready = [d for d in devices if d["state"] == "device"]
     if len(devices) > 1 and len(ready) != 1:
-        return "multiple", None
+        return "multiple", None, devices
     if ready:
-        return "ready", ready[0]
+        return "ready", ready[0]["serial"], devices
     if devices:
-        serial, state = devices[0]
-        return state, serial
-    return "none", None
+        return devices[0]["state"], devices[0]["serial"], devices
+    return "none", None, []
+
+def device_props(serial):
+    out = run([ADB, "-s", serial, "shell", "getprop"], timeout=20).stdout
+    props = {m.group(1): m.group(2) for m in re.finditer(r"^\[(.+?)\]: \[(.*?)\]$", out, re.M)}
+    return {
+        "manufacturer": props.get("ro.product.manufacturer", "").strip(),
+        "model": props.get("ro.product.model", "").strip(),
+        "brand": props.get("ro.product.brand", "").strip(),
+        "android": props.get("ro.build.version.release", "").strip(),
+        "sdk": props.get("ro.build.version.sdk", "").strip(),
+    }
+
+def helper_info(serial):
+    listing = run([ADB, "-s", serial, "shell", "pm", "list", "packages"], timeout=20).stdout
+    if f"package:{PACKAGE}" not in [l.strip() for l in listing.splitlines()]:
+        return None
+    dump = run([ADB, "-s", serial, "shell", "dumpsys", "package", PACKAGE], timeout=20).stdout
+    vn = re.search(r"versionName=(\S+)", dump)
+    vc = re.search(r"versionCode=(\d+)", dump)
+    return {
+        "versionName": vn.group(1) if vn else "unknown",
+        "versionCode": int(vc.group(1)) if vc else -1,
+    }
+
+def fetch_info(serial):
+    def worker():
+        try:
+            device_cache[serial] = {"props": device_props(serial), "helper": helper_info(serial)}
+        finally:
+            fetching.discard(serial)
+    fetching.add(serial)
+    threading.Thread(target=worker, daemon=True).start()
 
 def install_helper(serial):
     log("Installing the helper app. If the phone asks, tap Install.")
     r = run([ADB, "-s", serial, "install", "-r", APK], timeout=240)
     output = (r.stdout + r.stderr).strip()
+    device_cache.pop(serial, None)
     if r.returncode == 0 and "Success" in output:
-        log("Helper app installed. Now click '2. Start'.")
+        log("Helper app installed.")
         return True
     if "INSTALL_FAILED_USER_RESTRICTED" in output:
         log("The phone blocked the install. Turn on 'Install via USB' in Developer options "
             "(Xiaomi, Redmi, POCO: also turn on 'USB debugging (Security settings)'), then click Install again.")
     elif "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in output or "INSTALL_FAILED_VERSION_DOWNGRADE" in output:
-        log("An older Gnirehtet helper is on the phone. Uninstall 'Gnirehtet' from the phone, then click Install again.")
+        log("An older helper signed differently is on the phone. Click 'Uninstall helper', then Install.")
     else:
         log("Install failed. If the phone showed a security warning, tap 'Install anyway' and try again.\n" + output)
     return False
+
+def uninstall_helper(serial):
+    log("Removing the helper app from the phone...")
+    r = run([ADB, "-s", serial, "uninstall", PACKAGE], timeout=60)
+    device_cache.pop(serial, None)
+    if "Success" in r.stdout:
+        log("Helper app removed.")
+    else:
+        log("Uninstall failed:\n" + (r.stdout + r.stderr).strip())
 
 def start_relay(serial):
     global relay
@@ -125,9 +167,37 @@ def background(fn, *args):
     busy = True
     threading.Thread(target=target, daemon=True).start()
 
+def helper_for(serial):
+    info = device_cache.get(serial)
+    return info["helper"] if info else None
+
 def on_install():
-    if current["serial"]:
-        background(install_helper, current["serial"])
+    serial = current["serial"]
+    if not serial:
+        return
+    helper = helper_for(serial)
+    if helper and helper["versionCode"] != EXPECTED_VERSION_CODE:
+        if not messagebox.askyesno(
+                "Replace old helper",
+                f"An older helper ({helper['versionName']}, code {helper['versionCode']}) is on this phone.\n\n"
+                f"Remove it and install version {EXPECTED_VERSION_NAME}?"):
+            return
+        background(lambda: uninstall_helper(serial) or install_helper(serial))
+    else:
+        background(install_helper, serial)
+
+def on_uninstall():
+    serial = current["serial"]
+    helper = helper_for(serial)
+    if not serial or not helper:
+        return
+    props = device_cache[serial]["props"]
+    name = f"{props['manufacturer']} {props['model']}".strip() or serial
+    if messagebox.askyesno(
+            "Remove helper app",
+            f"Remove the Gnirehtet helper (version {helper['versionName']}) from {name}?\n\n"
+            "Your other apps are not affected."):
+        background(uninstall_helper, serial)
 
 def on_start():
     serial = current["serial"]
@@ -136,6 +206,10 @@ def on_start():
 
 def on_stop():
     background(stop_relay, current["serial"])
+
+def on_refresh():
+    if current["serial"]:
+        device_cache.pop(current["serial"], None)
 
 def on_close():
     if relay_running():
@@ -156,58 +230,112 @@ def pump_messages():
             break
     root.after(150, pump_messages)
 
+STATUS = {
+    "ready": ("Connected and authorized", "green"),
+    "unauthorized": ("Unauthorized: accept the prompt on the phone", "orange"),
+    "offline": ("Offline: old or stale connection, replug the cable", "orange"),
+    "multiple": ("More than one device: unplug the extras", "red"),
+    "none": ("No phone detected", "red"),
+    "no_adb": ("adb.exe is missing. Reinstall Gnirehtet.", "red"),
+}
+
 def refresh():
     global relay
     if relay is not None and relay.poll() is not None:
         relay = None
-        log("Internet sharing ended. Click '2. Start' to turn it on again.")
-    state, serial = read_devices()
-    current["state"], current["serial"] = state, serial
+        log("Internet sharing ended. Click Start to turn it on again.")
 
-    if relay_running():
-        status.config(text="Internet sharing is ON", fg="green")
-        guide.config(text="Keep this window open. Click Stop to turn it off.")
+    kind, serial, devices = scan()
+    current["kind"], current["serial"] = kind, serial
+
+    # Forget cached details for devices that are no longer listed
+    listed = {d["serial"] for d in devices}
+    for s in list(device_cache):
+        if s not in listed:
+            device_cache.pop(s, None)
+
+    devices_box.config(state="normal")
+    devices_box.delete("1.0", "end")
+    if devices:
+        for d in devices:
+            devices_box.insert("end", f"{d['serial']}   {d['state']}   {d['model'] or '-'}\n")
     else:
-        colors = {"ready": "green", "none": "red", "multiple": "red",
-                  "unauthorized": "orange", "offline": "orange"}
-        labels = {"ready": "Phone connected", "none": "No phone found",
-                  "unauthorized": "Phone needs your approval", "offline": "Phone not responding",
-                  "multiple": "Too many devices", "no_adb": "adb missing"}
-        status.config(text=labels.get(state, f"Phone state: {state}"),
-                      fg=colors.get(state, "gray"))
-        guide.config(text=GUIDE.get(state, "Replug the cable and try again."))
+        devices_box.insert("end", "No devices listed by adb.\n")
+    devices_box.config(state="disabled")
 
-    ready = state == "ready" and not busy
+    info = device_cache.get(serial) if serial else None
+    if kind == "ready" and info is None and serial not in fetching and not busy:
+        fetch_info(serial)
+
+    text, color = STATUS.get(kind, (f"Phone state: {kind}", "gray"))
+    if relay_running():
+        text, color = "Internet sharing is ON", "green"
+    status.config(text=text, fg=color)
+
+    if info:
+        p, h = info["props"], info["helper"]
+        phone_name = f"{p['manufacturer']} {p['model']}".strip() or "(name unavailable)"
+        detail_phone.set(f"Phone: {phone_name}\nSerial: {serial}\n"
+                         f"Android {p['android']} (API {p['sdk']})")
+        if h:
+            ok = h["versionCode"] == EXPECTED_VERSION_CODE
+            detail_helper.set(f"Helper app: {PACKAGE}\nInstalled version: {h['versionName']} "
+                              f"(code {h['versionCode']})\nThis GUI expects: {EXPECTED_VERSION_NAME} "
+                              f"(code {EXPECTED_VERSION_CODE})"
+                              + ("" if ok else "\nOld version: use Install to replace it."))
+        else:
+            detail_helper.set(f"Helper app: not installed\nThis GUI installs version {EXPECTED_VERSION_NAME}.")
+    elif kind == "ready":
+        detail_phone.set(f"Phone serial: {serial}\nReading phone details...")
+        detail_helper.set("Helper app: checking...")
+    else:
+        detail_phone.set("No authorized phone selected.")
+        detail_helper.set("Helper app: unknown until a phone is connected and authorized.")
+
+    ready = kind == "ready" and not busy
+    helper_present = bool(info and info["helper"])
     install_btn.config(state="normal" if ready else "disabled")
+    uninstall_btn.config(state="normal" if ready and helper_present else "disabled")
     start_btn.config(state="normal" if ready and not relay_running() else "disabled")
     root.after(2000, refresh)
 
 root = tk.Tk()
 root.title("Gnirehtet - Internet sharing for Android")
-root.geometry("600x620")
+root.geometry("640x760")
 root.resizable(False, False)
 root.protocol("WM_DELETE_WINDOW", on_close)
 
-tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold")).pack(pady=(12, 2))
-status = tk.Label(root, text="Checking phone...", font=("Segoe UI", 12, "bold"), fg="gray")
-status.pack(pady=(4, 6))
-guide = tk.Label(root, text="", font=("Segoe UI", 10), justify="left",
-                 wraplength=540, anchor="w")
-guide.pack(padx=20, fill="x")
+tk.Label(root, text="Gnirehtet", font=("Segoe UI", 16, "bold")).pack(pady=(10, 2))
+status = tk.Label(root, text="Checking...", font=("Segoe UI", 12, "bold"), fg="gray")
+status.pack(pady=(2, 6))
+
+detail_phone = tk.StringVar(value="")
+detail_helper = tk.StringVar(value="")
+tk.Label(root, textvariable=detail_phone, font=("Segoe UI", 10), justify="left",
+         anchor="w", wraplength=600).pack(padx=20, fill="x")
+tk.Label(root, textvariable=detail_helper, font=("Segoe UI", 10), justify="left",
+         anchor="w", wraplength=600).pack(padx=20, pady=(6, 0), fill="x")
+
+tk.Label(root, text="All devices adb can see:", font=("Segoe UI", 9, "bold"),
+         anchor="w").pack(padx=20, pady=(10, 0), fill="x")
+devices_box = scrolledtext.ScrolledText(root, height=4, font=("Consolas", 9), state="disabled")
+devices_box.pack(padx=20, fill="x")
 
 buttons = tk.Frame(root)
 buttons.pack(pady=10)
-install_btn = tk.Button(buttons, text="1. Install helper app", width=20,
-                        command=on_install, state="disabled")
-start_btn = tk.Button(buttons, text="2. Start", width=14,
-                      command=on_start, state="disabled")
-stop_btn = tk.Button(buttons, text="Stop", width=14, command=on_stop)
-install_btn.grid(row=0, column=0, padx=4)
-start_btn.grid(row=0, column=1, padx=4)
-stop_btn.grid(row=0, column=2, padx=4)
+install_btn = tk.Button(buttons, text="1. Install helper", width=16, command=on_install, state="disabled")
+uninstall_btn = tk.Button(buttons, text="Uninstall helper", width=16, command=on_uninstall, state="disabled")
+start_btn = tk.Button(buttons, text="2. Start", width=12, command=on_start, state="disabled")
+stop_btn = tk.Button(buttons, text="Stop", width=12, command=on_stop)
+refresh_btn = tk.Button(buttons, text="Refresh details", width=16, command=on_refresh)
+install_btn.grid(row=0, column=0, padx=3, pady=3)
+uninstall_btn.grid(row=0, column=1, padx=3, pady=3)
+start_btn.grid(row=0, column=2, padx=3, pady=3)
+stop_btn.grid(row=1, column=0, padx=3, pady=3)
+refresh_btn.grid(row=1, column=1, padx=3, pady=3)
 
 log_box = scrolledtext.ScrolledText(root, height=14, font=("Consolas", 9), state="disabled")
-log_box.pack(padx=20, pady=(6, 16), fill="both", expand=True)
+log_box.pack(padx=20, pady=(6, 14), fill="both", expand=True)
 
 log("Connect your phone and follow the steps shown above.")
 pump_messages()
