@@ -134,8 +134,10 @@ jobs:
 
       - name: Create tag and release
         run: |
-          gh release create "v$VERSION" "Gnirehtet-Setup-$VERSION.exe" \
+          # Zero-padded build number, so GitHub's text sort puts the newest tag first
+          TAG=$(printf "v2.5.2.%04d" "$GITHUB_RUN_NUMBER")
+          gh release create "$TAG" "Gnirehtet-Setup-$VERSION.exe" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Gnirehtet v$VERSION" \
+            --title "Gnirehtet $TAG" \
             --generate-notes

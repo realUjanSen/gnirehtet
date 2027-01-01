@@ -1,8 +1,10 @@
 package com.genymobile.gnirehtet;
 
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -44,5 +46,14 @@ public class HelperInfoActivity extends Activity {
         layout.addView(uninstall);
 
         setContentView(layout);
+
+        // Android 13+ needs this permission before notifications are shown.
+        // Denying it does not stop tethering; the foreground notification just stays hidden.
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(NOTIFICATION_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {NOTIFICATION_PERMISSION}, 1);
+        }
     }
+
+    private static final String NOTIFICATION_PERMISSION = "android.permission.POST_NOTIFICATIONS";
 }
