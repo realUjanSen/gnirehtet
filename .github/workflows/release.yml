@@ -1,0 +1,136 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Build helper APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-28" "build-tools;28.0.3"
+
+      - name: Replace retired jcenter with Maven Central
+        run: sed -i 's/jcenter()/mavenCentral()/g' build.gradle
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-apk
+          path: app/build/outputs/apk/debug/gnirehtet-debug.apk
+
+  windows:
+    name: Build GUI and installer
+    needs: android
+    runs-on: windows-latest
+    env:
+      VERSION: 2.5.1.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: helper-apk
+          path: windows-gui/payload
+
+      - name: Build relay
+        working-directory: relay-rust
+        run: cargo build --release
+
+      - name: Assemble payload
+        shell: pwsh
+        working-directory: windows-gui
+        run: |
+          Rename-Item "payload/gnirehtet-debug.apk" "gnirehtet.apk"
+          Copy-Item "../relay-rust/target/release/gnirehtet.exe" "payload/gnirehtet-core.exe"
+          Invoke-WebRequest "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile pt.zip
+          Expand-Archive pt.zip -DestinationPath pt -Force
+          Copy-Item "pt/platform-tools/adb.exe","pt/platform-tools/AdbWinApi.dll","pt/platform-tools/AdbWinUsbApi.dll" "payload/"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build GUI exe
+        working-directory: windows-gui
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --windowed --name Gnirehtet gui.py
+
+      - name: Sign GUI exe (optional)
+        if: ${{ secrets.SIGN_CERT_BASE64 != '' }}
+        shell: pwsh
+        working-directory: windows-gui
+        env:
+          CERT_B64: ${{ secrets.SIGN_CERT_BASE64 }}
+          CERT_PASS: ${{ secrets.SIGN_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          & $signtool sign /f cert.pfx /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "Gnirehtet" dist\Gnirehtet.exe
+          Remove-Item cert.pfx
+
+      - name: Build installer
+        shell: pwsh
+        working-directory: windows-gui
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSION" installer.iss
+
+      - name: Sign installer (optional)
+        if: ${{ secrets.SIGN_CERT_BASE64 != '' }}
+        shell: pwsh
+        working-directory: windows-gui
+        env:
+          CERT_B64: ${{ secrets.SIGN_CERT_BASE64 }}
+          CERT_PASS: ${{ secrets.SIGN_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          & $signtool sign /f cert.pfx /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "Gnirehtet" "dist\Gnirehtet-Setup-$env:VERSION.exe"
+          Remove-Item cert.pfx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: windows-gui/dist/Gnirehtet-Setup-*.exe
+
+  release:
+    name: Publish GitHub release
+    needs: windows
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: 2.5.1.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+
+      - name: Create tag and release
+        run: |
+          gh release create "v$VERSION" "Gnirehtet-Setup-$VERSION.exe" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Gnirehtet v$VERSION" \
+            --generate-notes
