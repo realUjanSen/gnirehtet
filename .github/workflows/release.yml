@@ -78,13 +78,13 @@ jobs:
           pyinstaller --onefile --windowed --name Gnirehtet gui.py
 
       - name: Sign GUI exe (optional)
-        if: ${{ secrets.SIGN_CERT_BASE64 != '' }}
         shell: pwsh
         working-directory: windows-gui
         env:
           CERT_B64: ${{ secrets.SIGN_CERT_BASE64 }}
           CERT_PASS: ${{ secrets.SIGN_CERT_PASSWORD }}
         run: |
+          if (-not $env:CERT_B64) { Write-Host "No signing cert, skipping."; exit 0 }
           [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
           $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
           & $signtool sign /f cert.pfx /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "Gnirehtet" dist\Gnirehtet.exe
@@ -98,13 +98,13 @@ jobs:
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSION" installer.iss
 
       - name: Sign installer (optional)
-        if: ${{ secrets.SIGN_CERT_BASE64 != '' }}
         shell: pwsh
         working-directory: windows-gui
         env:
           CERT_B64: ${{ secrets.SIGN_CERT_BASE64 }}
           CERT_PASS: ${{ secrets.SIGN_CERT_PASSWORD }}
         run: |
+          if (-not $env:CERT_B64) { Write-Host "No signing cert, skipping."; exit 0 }
           [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
           $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
           & $signtool sign /f cert.pfx /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "Gnirehtet" "dist\Gnirehtet-Setup-$env:VERSION.exe"
