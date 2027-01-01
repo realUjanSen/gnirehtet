@@ -3,6 +3,6 @@
     <string name="relay_connected">Reverse tethering enabled</string>
     <string name="relay_disconnected">Disconnected from the relay server</string>
     <string name="stop_vpn">Stop Gnirehtet</string>
-    <string name="helper_info">Gnirehtet helper app. The Gnirehtet Windows app uses it to share this computer's internet with this phone. Nothing starts here; use the Windows app. To remove it, tap Uninstall below.</string>
+    <string name="helper_info">Gnirehtet helper app. The Gnirehtet Windows app uses it to share this computer\'s internet with this phone. Nothing starts here; use the Windows app. To remove it, tap Uninstall below.</string>
     <string name="uninstall_helper">Uninstall Gnirehtet</string>
 </resources>
